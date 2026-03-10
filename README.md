@@ -11,6 +11,17 @@ Currently, two official plugins are available:
 
 The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
 
-## Expanding the ESLint configuration
+## Content Moderation
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+This project uses a Hugging Face model (`facebook/roberta-hate-speech-detox`) to moderate community posts via a Supabase Edge Function.
+
+### Setup
+
+1. **Supabase Edge Function**: The logic is located in `supabase/functions/moderate-content/index.ts`.
+2. **Environment Secret**: You must set your Hugging Face API key in Supabase Secrets:
+   ```bash
+   supabase secrets set HUGGINGFACE_API_KEY=your_api_key_here
+   ```
+3. **Frontend Integration**: The `PostForm.jsx` component calls `src/services/moderation.js` before saving any post to the database.
+
+If the model detects hate speech with a probability higher than 0.8, the post is blocked, and the user receives a warning message.
