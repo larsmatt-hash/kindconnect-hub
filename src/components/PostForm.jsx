@@ -18,13 +18,24 @@ const handleSubmit = async (e) => {
 
   try {
     // 1. STOP: Call the Bouncer first!
-    const { isSafe } = await checkContentSafety(content);
+    const { isSafe, error: moderationError } = await checkContentSafety(content);
     
     // 2. CHECK: If not safe, block the post
     if (!isSafe) {
-      alert("This content violates community guidelines. Let's keep it kind!");
-      setLoading(false); // Stop the loading spinner
-      return;            // EXIT HERE - do not proceed to Supabase
+      // Determine event type based on the error message
+      const isRateLimit = moderationError?.includes("quickly");
+      const eventType = isRateLimit ? "post_rate_limited" : "post_blocked_by_ai";
+      
+      // Log the rejection event silently
+      await supabase.from("events").insert({
+        event_type: eventType,
+        user_id: session.user.id,
+        metadata: { content_length: content.length, error: moderationError }
+      });
+
+      alert(moderationError || "This content violates community guidelines. Let's keep it kind!");
+      setLoading(false);
+      return;
     }
 
     // 3. PROCEED: Only if the code is still running, call Supabase
@@ -35,6 +46,13 @@ const handleSubmit = async (e) => {
     if (error) {
       alert(error.message);
     } else {
+      // Log the success event silently
+      await supabase.from("events").insert({
+        event_type: "post_created",
+        user_id: session.user.id,
+        metadata: { type, category }
+      });
+
       alert("Kindness post is live! ✨");
       setContent('');
     }

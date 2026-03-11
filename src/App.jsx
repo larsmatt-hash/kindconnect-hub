@@ -2,11 +2,25 @@ import { useState, useEffect } from 'react';
 import { supabase } from './supabaseClient';
 import { BrowserRouter as Router, Routes, Route, Link } from 'react-router-dom';
 import PostForm from './components/PostForm';
+import AdminDashboard from './pages/AdminDashboard';
+import GlobalKindnessCounter from './components/GlobalKindnessCounter';
+import PublicProfile from './pages/PublicProfile';
+import { checkContentSafety } from './services/moderation';
 
 function App() {
   const [session, setSession] = useState(null);
+  const [deferredPrompt, setDeferredPrompt] = useState(null);
 
   useEffect(() => {
+    const handleBeforeInstallPrompt = (e) => {
+      // Prevent the mini-infobar from appearing on mobile
+      e.preventDefault();
+      // Stash the event so it can be triggered later.
+      setDeferredPrompt(e);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
     });
@@ -15,8 +29,21 @@ function App() {
       setSession(session);
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      subscription.unsubscribe();
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    };
   }, []);
+
+  const handleInstallClick = async () => {
+    if (!deferredPrompt) return;
+    // Show the install prompt
+    deferredPrompt.prompt();
+    // Wait for the user to respond to the prompt
+    const { outcome } = await deferredPrompt.userChoice;
+    // We've used the prompt, and can't use it again, throw it away
+    setDeferredPrompt(null);
+  };
 
   return (
     <Router>
@@ -24,6 +51,22 @@ function App() {
         <header style={{ textAlign: 'center', marginBottom: '20px' }}>
           <h1>KindConnect Hub</h1>
           <p>Small acts. Big ripples. 🌟</p>
+          {deferredPrompt && (
+            <button 
+              onClick={handleInstallClick}
+              style={{
+                padding: '8px 16px',
+                background: '#4CAF50',
+                color: 'white',
+                border: 'none',
+                borderRadius: '8px',
+                cursor: 'pointer',
+                marginTop: '10px'
+              }}
+            >
+              Install KindConnect
+            </button>
+          )}
         </header>
 
         {!session ? (
@@ -36,6 +79,7 @@ function App() {
               <Link to="/post" style={{ margin: '0 10px' }}>Post Kindness</Link>
               <Link to="/browse" style={{ margin: '0 10px' }}>Browse</Link>
               <Link to="/chain" style={{ margin: '0 10px' }}>Kindness Chain</Link>
+              <Link to="/admin" style={{ margin: '0 10px' }}>Admin</Link>
               <button onClick={() => supabase.auth.signOut()}>Sign Out</button>
             </nav>
 
@@ -45,6 +89,8 @@ function App() {
               <Route path="/post" element={<PostForm session={session} />} />
               <Route path="/browse" element={<Browse session={session} />} />
               <Route path="/chain" element={<KindnessChain session={session} />} />
+              <Route path="/admin" element={<AdminDashboard session={session} />} />
+              <Route path="/user/:id" element={<PublicProfile />} />
             </Routes>
           </>
         )}
@@ -223,6 +269,7 @@ function Browse({ session }) {
     const { data } = await supabase
       .from('posts')
       .select('*')
+      .eq('is_hidden', false)
       .order('created_at', { ascending: false });
     setPosts(data || []);
   }
@@ -239,8 +286,97 @@ function Browse({ session }) {
     }
   }
 
+  async function handleSendKindness(postId, toUserId) {
+    // 1. Check account age protection (and rate limits/etc)
+    const { isSafe, error: safetyError } = await checkContentSafety(null, 'kindness');
+    if (!isSafe) {
+      alert(safetyError || "Your account is too new to perform this action.");
+      return;
+    }
+
+    const { error } = await supabase
+      .from('kindness_links')
+      .insert([{ 
+        from_user: session.user.id, 
+        to_user: toUserId, 
+        post_id: postId 
+      }]);
+
+    if (error) {
+      if (error.code === '23505') {
+        alert("You've already sent kindness to this person for this post! ✨");
+      } else {
+        alert(error.message);
+      }
+    } else {
+      // Log the kindness_sent event silently
+      await supabase.from("events").insert({
+        event_type: "kindness_sent",
+        user_id: session.user.id,
+        metadata: { post_id: postId, to_user_id: toUserId }
+      });
+
+      alert("Kindness sent! Your chain is growing. ⛓️✨");
+    }
+  }
+
+  async function handleReport(postId) {
+    // 1. Check rate limit
+    const { isSafe, error: rateError } = await checkContentSafety(null, 'report');
+    if (!isSafe) {
+      alert(rateError || "You have reached the report limit for now.");
+      return;
+    }
+
+    const reason = window.prompt("Why are you reporting this post?");
+    if (!reason) return;
+
+    const { error: reportError } = await supabase
+      .from('reports')
+      .insert([{ 
+        post_id: postId, 
+        reporter_id: session.user.id, 
+        reason: reason 
+      }]);
+
+    if (reportError) {
+      if (reportError.code === '23505') {
+        alert("You have already reported this post.");
+      } else {
+        alert(reportError.message);
+      }
+      return;
+    }
+
+    // Log the report_created event silently
+    await supabase.from("events").insert({
+      event_type: "report_created",
+      user_id: session.user.id,
+      metadata: { post_id: postId, reason: reason }
+    });
+
+    alert("Thanks for helping keep the community positive.");
+
+    // Auto-hide logic: check report count
+    const { count, error: countError } = await supabase
+      .from('reports')
+      .select('*', { count: 'exact', head: true })
+      .eq('post_id', postId);
+
+    if (!countError && count >= 3) {
+      await supabase
+        .from('posts')
+        .update({ is_hidden: true })
+        .eq('id', postId);
+      
+      // Refresh feed to remove the hidden post
+      fetchPosts();
+    }
+  }
+
   return (
     <div style={{ marginTop: '20px' }}>
+      <GlobalKindnessCounter />
       <h2>Community Needs & Offers</h2>
       {posts.length === 0 && <p>Looking for kindness... check back soon!</p>}
       {posts.map((post) => (
@@ -260,24 +396,68 @@ function Browse({ session }) {
           </div>
           <p style={{ fontSize: '1.1rem', marginBottom: '15px' }}>{post.content}</p>
           
-          {post.user_id !== session.user.id && (
-            <button 
-              onClick={() => handleHelp(post.id)}
-              style={{ 
-                width: '100%', 
-                padding: '10px', 
-                background: '#fff', 
-                border: '1px solid #ddd', 
-                borderRadius: '8px', 
-                cursor: 'pointer',
-                fontWeight: 'bold'
-              }}
-            >
-              {post.type === 'offer' ? 'I’d like this!' : 'I can help with this!'}
-            </button>
-          )}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', gap: '10px' }}>
+              {post.user_id !== session.user.id && (
+                <button 
+                  onClick={() => handleHelp(post.id)}
+                  style={{ 
+                    flex: 2,
+                    padding: '10px', 
+                    background: '#fff', 
+                    border: '1px solid #ddd', 
+                    borderRadius: '8px', 
+                    cursor: 'pointer',
+                    fontWeight: 'bold'
+                  }}
+                >
+                  {post.type === 'offer' ? 'I’d like this!' : 'I can help with this!'}
+                </button>
+              )}
+              {post.user_id !== session.user.id && (
+                <button 
+                  onClick={() => handleSendKindness(post.id, post.user_id)}
+                  aria-label={`Send kindness to author of post ${post.id}`}
+                  style={{ 
+                    flex: 1,
+                    padding: '10px', 
+                    background: '#fff', 
+                    border: '1px solid #FFD700', 
+                    borderRadius: '8px', 
+                    cursor: 'pointer',
+                    fontWeight: 'bold'
+                  }}
+                >
+                  Send Kindness
+                </button>
+              )}
+            </div>
+            {post.user_id !== session.user.id && (
+              <button 
+                onClick={() => handleReport(post.id)}
+                aria-label={`Report post ${post.id}`}
+                style={{ 
+                  width: '100%',
+                  padding: '10px', 
+                  background: '#fff', 
+                  border: '1px solid #ddd', 
+                  borderRadius: '8px', 
+                  cursor: 'pointer',
+                  color: '#666',
+                  fontSize: '0.9rem'
+                }}
+              >
+                Report
+              </button>
+            )}
+          </div>
           {post.user_id === session.user.id && (
             <span style={{ fontSize: '0.8rem', color: '#999', fontStyle: 'italic' }}>This is your post</span>
+          )}
+          {post.user_id !== session.user.id && (
+            <Link to={`/user/${post.user_id}`} style={{ fontSize: '0.8rem', color: '#4CAF50', textDecoration: 'none' }}>
+              View Author Profile
+            </Link>
           )}
         </article>
       ))}
@@ -286,72 +466,36 @@ function Browse({ session }) {
 }
 
 function KindnessChain({ session }) {
-  const [myActions, setMyActions] = useState([]);
+  const [chainCount, setChainCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const fetchMyActions = async () => {
-      const { data, error } = await supabase
-        .from('kindness_actions')
-        .select(`
-          id,
-          created_at,
-          posts (
-            content,
-            type,
-            category
-          )
-        `)
-        .eq('helper_id', session.user.id)
-        .order('created_at', { ascending: false });
+    const fetchChainLength = async () => {
+      // Query used to calculate chain length
+      const { count, error } = await supabase
+        .from('kindness_links')
+        .select('*', { count: 'exact', head: true })
+        .or(`from_user.eq.${session.user.id},to_user.eq.${session.user.id}`);
 
       if (error) console.error(error);
-      else setMyActions(data || []);
+      else setChainCount(count || 0);
       setLoading(false);
     };
 
-    fetchMyActions();
+    fetchChainLength();
   }, [session]);
 
   return (
-    <div style={{ padding: '20px' }}>
+    <div style={{ padding: '20px', textAlign: 'center' }}>
       <h2>Your Kindness Chain ⛓️✨</h2>
-      <p style={{ color: '#666', marginBottom: '20px' }}>
-        Every link in this chain represents a connection you've made.
-      </p>
-
       {loading ? (
         <p>Loading your impact...</p>
-      ) : myActions.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '40px', background: '#f9f9f9', borderRadius: '12px' }}>
-          <p>Your chain is just beginning!</p>
-          <Link to="/browse">Go find someone to help</Link>
-        </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
-          {myActions.map((action) => (
-            <div key={action.id} style={{ 
-              padding: '15px', 
-              borderLeft: '5px solid #FFD700', 
-              background: '#fff', 
-              boxShadow: '0 2px 8px rgba(0,0,0,0.05)',
-              borderRadius: '0 12px 12px 0'
-            }}>
-              <small style={{ color: '#999' }}>
-                {new Date(action.created_at).toLocaleDateString()}
-              </small>
-              <p style={{ margin: '5px 0', fontWeight: 'bold' }}>
-                {action.posts?.type === 'offer' ? 'Accepted an offer:' : 'Volunteered for:'}
-              </p>
-              <p style={{ color: '#444' }}>"{action.posts?.content}"</p>
-              <span style={{ fontSize: '0.75rem', background: '#eee', padding: '2px 8px', borderRadius: '10px' }}>
-                {action.posts?.category}
-              </span>
-            </div>
-          ))}
-          <div style={{ marginTop: '20px', textAlign: 'center', fontWeight: 'bold', color: '#FFD700' }}>
-            Chain Length: {myActions.length} Link{myActions.length > 1 ? 's' : ''} 🌟
-          </div>
+        <div style={{ fontSize: '1.2rem', padding: '20px', background: '#f9f9f9', borderRadius: '12px' }}>
+          <p style={{ fontWeight: 'bold', margin: '0' }}>{chainCount} connections made</p>
+          <p style={{ color: '#666', fontSize: '0.9rem', marginTop: '10px' }}>
+            Every connection strengthens our community!
+          </p>
         </div>
       )}
     </div>
