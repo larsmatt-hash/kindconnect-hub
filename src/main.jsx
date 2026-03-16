@@ -9,7 +9,7 @@ createRoot(document.getElementById('root')).render(
   </StrictMode>,
 )
 
-if ("serviceWorker" in navigator) {
+if ("serviceWorker" in navigator && window.location.hostname !== "localhost") {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/service-worker.js").catch(err => {
       console.error("Service worker registration failed:", err);

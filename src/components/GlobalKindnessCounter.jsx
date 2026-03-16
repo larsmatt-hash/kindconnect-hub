@@ -5,25 +5,32 @@ export default function GlobalKindnessCounter() {
   const [count, setCount] = useState(0);
 
   useEffect(() => {
-    fetchGlobalCount();
+    async function fetchGlobalCount() {
+      // Supabase query to count all records in kindness_links
+      const { count: totalCount } = await supabase
+        .from('kindness_links')
+        .select('id', { count: 'exact', head: true });
 
-    // Refresh every 60 seconds
-    const interval = setInterval(fetchGlobalCount, 60000);
-    return () => clearInterval(interval);
-  }, []);
-
-  async function fetchGlobalCount() {
-    // Supabase query to count all records in kindness_links
-    const { count: totalCount, error } = await supabase
-      .from('kindness_links')
-      .select('id', { count: 'exact', head: true });
-
-    if (error) {
-      console.error('Error fetching global kindness count:', error);
-    } else {
       setCount(totalCount || 0);
     }
-  }
+
+    fetchGlobalCount();
+
+    // Subscribe to real-time changes
+    const channel = supabase
+      .channel('global_kindness_counter')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'kindness_links' }, () => {
+        setCount(prev => prev + 1);
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'kindness_links' }, () => {
+        setCount(prev => prev - 1);
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
 
   return (
     <div style={{ 

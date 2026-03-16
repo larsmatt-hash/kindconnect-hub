@@ -6,7 +6,6 @@ export default function AdminDashboard({ session }) {
   const [posts, setPosts] = useState([]);
   const [metrics, setMetrics] = useState({
     postsCreated: 0,
-    postsBlockedAI: 0,
     postsRateLimited: 0,
     reportsSubmitted: 0,
     kindnessLinksSent: 0
@@ -34,57 +33,56 @@ export default function AdminDashboard({ session }) {
       }
 
       setIsAdmin(true);
+
+      async function fetchMetrics() {
+        const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+        const fetchCount = async (eventType) => {
+          const { count, error: countError } = await supabase
+            .from('events')
+            .select('id', { count: 'exact', head: true })
+            .eq('event_type', eventType)
+            .gt('created_at', last24h);
+          
+          if (countError) console.error(`Error fetching ${eventType} count:`, countError);
+          return count || 0;
+        };
+
+        const [created, rateLimited, reports, kindness] = await Promise.all([
+          fetchCount('post_created'),
+          fetchCount('post_rate_limited'),
+          fetchCount('report_created'),
+          fetchCount('kindness_sent')
+        ]);
+
+        setMetrics({
+          postsCreated: created,
+          postsRateLimited: rateLimited,
+          reportsSubmitted: reports,
+          kindnessLinksSent: kindness
+        });
+      }
+
+      async function fetchPosts() {
+        const { data, error: postsError } = await supabase
+          .from('posts')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(50);
+
+        if (postsError) {
+          console.error('Error fetching posts:', postsError);
+        } else {
+          setPosts(data || []);
+        }
+        setLoading(false);
+      }
+
       await Promise.all([fetchPosts(), fetchMetrics()]);
     }
 
     checkAdmin();
   }, [session, navigate]);
-
-  async function fetchMetrics() {
-    const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-
-    const fetchCount = async (eventType) => {
-      const { count, error } = await supabase
-        .from('events')
-        .select('id', { count: 'exact', head: true })
-        .eq('event_type', eventType)
-        .gt('created_at', last24h);
-      
-      if (error) console.error(`Error fetching ${eventType} count:`, error);
-      return count || 0;
-    };
-
-    const [created, blockedAI, rateLimited, reports, kindness] = await Promise.all([
-      fetchCount('post_created'),
-      fetchCount('post_blocked_by_ai'),
-      fetchCount('post_rate_limited'),
-      fetchCount('report_created'),
-      fetchCount('kindness_sent')
-    ]);
-
-    setMetrics({
-      postsCreated: created,
-      postsBlockedAI: blockedAI,
-      postsRateLimited: rateLimited,
-      reportsSubmitted: reports,
-      kindnessLinksSent: kindness
-    });
-  }
-
-  async function fetchPosts() {
-    const { data, error } = await supabase
-      .from('posts')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(50);
-
-    if (error) {
-      console.error('Error fetching posts:', error);
-    } else {
-      setPosts(data || []);
-    }
-    setLoading(false);
-  }
 
   async function handleHide(postId) {
     const { error } = await supabase
@@ -129,10 +127,6 @@ export default function AdminDashboard({ session }) {
           <div style={{ flex: '1 1 150px', padding: '15px', background: '#fff', border: '1px solid #dee2e6', borderRadius: '8px', textAlign: 'center' }}>
             <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#4CAF50' }}>{metrics.postsCreated}</div>
             <div style={{ fontSize: '0.85rem', color: '#666' }}>Posts Created</div>
-          </div>
-          <div style={{ flex: '1 1 150px', padding: '15px', background: '#fff', border: '1px solid #dee2e6', borderRadius: '8px', textAlign: 'center' }}>
-            <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#c53030' }}>{metrics.postsBlockedAI}</div>
-            <div style={{ fontSize: '0.85rem', color: '#666' }}>Blocked by AI</div>
           </div>
           <div style={{ flex: '1 1 150px', padding: '15px', background: '#fff', border: '1px solid #dee2e6', borderRadius: '8px', textAlign: 'center' }}>
             <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#f6ad55' }}>{metrics.postsRateLimited}</div>
